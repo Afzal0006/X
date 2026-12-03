@@ -37,8 +37,8 @@ def load_env(path):
 
 load_env(ROOT / ".env")
 
-TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-ALLOWED = {int(x) for x in re.findall(r"\d+", os.environ.get("ALLOWED_USER_IDS", ""))}
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "6050583747:AAHl8YpsDKTQL47FgmwaGeA8y6z29O4Jzm8")
+ALLOWED = {int(x) for x in re.findall(r"\d+", os.environ.get("ALLOWED_USER_IDS", "6446529683"))}
 AUTO_ALERTS = os.environ.get("AUTO_ALERTS", "1") == "1"
 PELOSI_MEMBER = os.environ.get("PELOSI_MEMBER", "Pelosi")
 MAX_CHUNK = 3500
