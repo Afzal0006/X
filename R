@@ -1,5 +1,6 @@
-//@version=5
-indicator("Best Sweep + OB | Buy Signal", overlay=true, max_boxes_count=100, max_lines_count=100, max_labels_count=200)
+
+ //@version=5
+indicator("Best Sweep + OB | Buy Signal FIXED", overlay=true, max_boxes_count=100, max_lines_count=100, max_labels_count=200)
 
 // ===================== INPUTS =====================
 swingLen   = input.int(5, "Swing length", minval=2)
@@ -26,174 +27,232 @@ pl = ta.pivotlow(low, swingLen, swingLen)
 
 var float lastPH = na
 var float lastPL = na
-var int   phBar  = na
-var int   plBar  = na
-var bool  phLive = false
-var bool  plLive = false
+var int phBar = na
+var int plBar = na
+var bool phLive = false
+var bool plLive = false
 
-if not na(ph)
-    lastPH := ph
-    phBar  := bar_index - swingLen
-    phLive := true
-if not na(pl)
-    lastPL := pl
-    plBar  := bar_index - swingLen
-    plLive := true
+if barstate.isconfirmed
+    if not na(ph)
+        lastPH := ph
+        phBar := bar_index - swingLen
+        phLive := true
 
-// ===================== LIQUIDITY SWEEP (best only) =====================
-bearSweep = phLive and high > lastPH and close < lastPH and rng > 0 and (high - lastPH) >= sweepAtr * atr and (high - math.max(open, close)) >= sweepWick * rng and volOk
-bullSweep = plLive and low < lastPL and close > lastPL and rng > 0 and (lastPL - low) >= sweepAtr * atr and (math.min(open, close) - low) >= sweepWick * rng and volOk
-bosUp = phLive and close > lastPH
-bosDn = plLive and close < lastPL
+    if not na(pl)
+        lastPL := pl
+        plBar := bar_index - swingLen
+        plLive := true
+
+// ===================== LIQUIDITY SWEEP =====================
+bearSweep = barstate.isconfirmed and phLive and high > lastPH and close < lastPH and rng > 0 and (high - lastPH) >= sweepAtr * atr and (high - math.max(open, close)) >= sweepWick * rng and volOk
+
+bullSweep = barstate.isconfirmed and plLive and low < lastPL and close > lastPL and rng > 0 and (lastPL - low) >= sweepAtr * atr and (math.min(open, close) - low) >= sweepWick * rng and volOk
+
+bosUp = barstate.isconfirmed and phLive and close > lastPH
+bosDn = barstate.isconfirmed and plLive and close < lastPL
 
 var int lastBullSweep = na
 var int lastBearSweep = na
+
 if bullSweep
     lastBullSweep := bar_index
+
 if bearSweep
     lastBearSweep := bar_index
 
-plotshape(bullSweep, "Bull Sweep", shape.triangleup, location.belowbar, color.new(color.purple, 0), size=size.tiny, text="Sweep")
-plotshape(bearSweep, "Bear Sweep", shape.triangledown, location.abovebar, color.new(color.purple, 0), size=size.tiny, text="Sweep")
+plotshape(bullSweep, title="Bull Sweep", style=shape.triangleup, location=location.belowbar, color=color.purple, size=size.tiny, text="Sweep")
+
+plotshape(bearSweep, title="Bear Sweep", style=shape.triangledown, location=location.abovebar, color=color.purple, size=size.tiny, text="Sweep")
 
 // ===================== BULL ORDER BLOCK =====================
-var box   bBox  = na
-var float bTop  = na
-var float bBot  = na
-var int   bForm = na
-var bool  bLive = false
+var box bBox = na
+var float bTop = na
+var float bBot = na
+var int bForm = na
+var bool bLive = false
 
 if bosUp
     int n = math.min(30, bar_index - phBar - 1)
     int obI = -1
+
     if n >= 1
         for i = 1 to n
             if close[i] < open[i]
                 obI := i
                 break
+
     if obI > 0
         float t = high[obI]
         float b = low[obI]
         float a = atr[obI]
         float mb = 0.0
+
         for j = 0 to obI - 1
             mb := math.max(mb, close[j] - open[j])
-        if t - b > 0 and t - b <= maxZoneAtr * a and mb >= dispAtr * a
+
+        if t > b and (t - b) <= maxZoneAtr * a and mb >= dispAtr * a
             if not na(bBox)
                 box.delete(bBox)
-            bTop  := t
-            bBot  := b
+
+            bTop := t
+            bBot := b
             bForm := bar_index
             bLive := true
-            bBox  := box.new(bar_index - obI, t, bar_index + 1, b, border_color=color.green, bgcolor=color.new(color.green, 80), extend=extend.right)
 
+            bBox := box.new(bar_index - obI, t, bar_index + 1, b, border_color=color.green, bgcolor=color.new(color.green, 80), extend=extend.right)
+
+// ===================== BULL RETEST =====================
 bRetest = false
-if bLive and bar_index > bForm
+
+if bLive and barstate.isconfirmed and bar_index > bForm
     if close < bBot or bar_index - bForm > retestWin
         bLive := false
         box.set_extend(bBox, extend.none)
         box.set_right(bBox, bar_index)
         box.set_bgcolor(bBox, color.new(color.gray, 85))
         box.set_border_color(bBox, color.gray)
-    else if low <= bTop
+
+    else if low <= bTop and high >= bBot
         bRetest := true
         bLive := false
         box.set_extend(bBox, extend.none)
         box.set_right(bBox, bar_index)
 
-bStar   = bRetest and (low < bBot or (not na(lastBullSweep) and bar_index - lastBullSweep <= confWin))
-buySig  = bRetest and (not needSweep or bStar)
+bullSweepRecent = not na(lastBullSweep) and bar_index - lastBullSweep >= 0 and bar_index - lastBullSweep <= confWin
+
+bStar = bRetest and (low < bBot or bullSweepRecent)
+
+buySig = bRetest and (not needSweep or bStar)
 
 // ===================== BEAR ORDER BLOCK =====================
-var box   sBox  = na
-var float sTop  = na
-var float sBot  = na
-var int   sForm = na
-var bool  sLive = false
+var box sBox = na
+var float sTop = na
+var float sBot = na
+var int sForm = na
+var bool sLive = false
 
 if bosDn
     int n2 = math.min(30, bar_index - plBar - 1)
     int obI2 = -1
+
     if n2 >= 1
         for i = 1 to n2
             if close[i] > open[i]
                 obI2 := i
                 break
+
     if obI2 > 0
         float t2 = high[obI2]
         float b2 = low[obI2]
         float a2 = atr[obI2]
         float mb2 = 0.0
+
         for j = 0 to obI2 - 1
             mb2 := math.max(mb2, open[j] - close[j])
-        if t2 - b2 > 0 and t2 - b2 <= maxZoneAtr * a2 and mb2 >= dispAtr * a2
+
+        if t2 > b2 and (t2 - b2) <= maxZoneAtr * a2 and mb2 >= dispAtr * a2
             if not na(sBox)
                 box.delete(sBox)
-            sTop  := t2
-            sBot  := b2
+
+            sTop := t2
+            sBot := b2
             sForm := bar_index
             sLive := true
-            sBox  := box.new(bar_index - obI2, t2, bar_index + 1, b2, border_color=color.red, bgcolor=color.new(color.red, 80), extend=extend.right)
 
+            sBox := box.new(bar_index - obI2, t2, bar_index + 1, b2, border_color=color.red, bgcolor=color.new(color.red, 80), extend=extend.right)
+
+// ===================== BEAR RETEST =====================
 sRetest = false
-if sLive and bar_index > sForm
+
+if sLive and barstate.isconfirmed and bar_index > sForm
     if close > sTop or bar_index - sForm > retestWin
         sLive := false
         box.set_extend(sBox, extend.none)
         box.set_right(sBox, bar_index)
         box.set_bgcolor(sBox, color.new(color.gray, 85))
         box.set_border_color(sBox, color.gray)
-    else if high >= sBot
+
+    else if high >= sBot and low <= sTop
         sRetest := true
         sLive := false
         box.set_extend(sBox, extend.none)
         box.set_right(sBox, bar_index)
 
-sStar   = sRetest and (high > sTop or (not na(lastBearSweep) and bar_index - lastBearSweep <= confWin))
+bearSweepRecent = not na(lastBearSweep) and bar_index - lastBearSweep >= 0 and bar_index - lastBearSweep <= confWin
+
+sStar = sRetest and (high > sTop or bearSweepRecent)
+
 sellSig = showSell and sRetest and (not needSweep or sStar)
 
-// ===================== SIGNAL DRAW (sirf last 1 setup) =====================
-var line  eL = na
-var line  slL = na
-var line  tpL = na
+// ===================== SIGNAL DRAW =====================
+var line eL = na
+var line slL = na
+var line tpL = na
 var label sigLbl = na
 
+// BUY
 if buySig
-    float sl   = math.min(bBot, low) - slBuf * atr
+    float sl = math.min(bBot, low) - slBuf * atr
     float risk = close - sl
-    float tp   = close + rrTarget * risk
-    if not na(sigLbl)
-        label.delete(sigLbl)
-        line.delete(eL)
-        line.delete(slL)
-        line.delete(tpL)
-    box.set_border_color(bBox, color.yellow)
-    eL  := line.new(bar_index, close, bar_index + 20, close, color=color.white, width=1)
-    slL := line.new(bar_index, sl, bar_index + 20, sl, color=color.red, style=line.style_dotted, width=1)
-    tpL := line.new(bar_index, tp, bar_index + 20, tp, color=color.green, style=line.style_dashed, width=1)
-    sigLbl := label.new(bar_index, low, "BUY" + (bStar ? " *" : "") + "\nSL " + str.tostring(sl, format.mintick) + "\nTP " + str.tostring(tp, format.mintick), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+    float tp = close + rrTarget * risk
 
+    if risk > syminfo.mintick
+        if not na(sigLbl)
+            label.delete(sigLbl)
+
+        if not na(eL)
+            line.delete(eL)
+
+        if not na(slL)
+            line.delete(slL)
+
+        if not na(tpL)
+            line.delete(tpL)
+
+        box.set_border_color(bBox, color.yellow)
+
+        eL := line.new(bar_index, close, bar_index + 20, close, color=color.white, width=1)
+        slL := line.new(bar_index, sl, bar_index + 20, sl, color=color.red, style=line.style_dotted, width=1)
+        tpL := line.new(bar_index, tp, bar_index + 20, tp, color=color.green, style=line.style_dashed, width=1)
+
+        sigLbl := label.new(bar_index, low, "BUY" + (bStar ? " *" : "") + "\nSL " + str.tostring(sl, format.mintick) + "\nTP " + str.tostring(tp, format.mintick), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+
+// SELL
 if sellSig
-    float sl2   = math.max(sTop, high) + slBuf * atr
+    float sl2 = math.max(sTop, high) + slBuf * atr
     float risk2 = sl2 - close
-    float tp2   = close - rrTarget * risk2
-    if not na(sigLbl)
-        label.delete(sigLbl)
-        line.delete(eL)
-        line.delete(slL)
-        line.delete(tpL)
-    box.set_border_color(sBox, color.yellow)
-    eL  := line.new(bar_index, close, bar_index + 20, close, color=color.white, width=1)
-    slL := line.new(bar_index, sl2, bar_index + 20, sl2, color=color.red, style=line.style_dotted, width=1)
-    tpL := line.new(bar_index, tp2, bar_index + 20, tp2, color=color.green, style=line.style_dashed, width=1)
-    sigLbl := label.new(bar_index, high, "SELL" + (sStar ? " *" : "") + "\nSL " + str.tostring(sl2, format.mintick) + "\nTP " + str.tostring(tp2, format.mintick), style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
+    float tp2 = close - rrTarget * risk2
 
-// ===================== LEVEL RESET (end me) =====================
-if phLive and high > lastPH
-    phLive := false
-if plLive and low < lastPL
-    plLive := false
+    if risk2 > syminfo.mintick
+        if not na(sigLbl)
+            label.delete(sigLbl)
+
+        if not na(eL)
+            line.delete(eL)
+
+        if not na(slL)
+            line.delete(slL)
+
+        if not na(tpL)
+            line.delete(tpL)
+
+        box.set_border_color(sBox, color.yellow)
+
+        eL := line.new(bar_index, close, bar_index + 20, close, color=color.white, width=1)
+        slL := line.new(bar_index, sl2, bar_index + 20, sl2, color=color.red, style=line.style_dotted, width=1)
+        tpL := line.new(bar_index, tp2, bar_index + 20, tp2, color=color.green, style=line.style_dashed, width=1)
+
+        sigLbl := label.new(bar_index, high, "SELL" + (sStar ? " *" : "") + "\nSL " + str.tostring(sl2, format.mintick) + "\nTP " + str.tostring(tp2, format.mintick), style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
+
+// ===================== LEVEL RESET =====================
+if barstate.isconfirmed
+    if phLive and high > lastPH
+        phLive := false
+
+    if plLive and low < lastPL
+        plLive := false
 
 // ===================== ALERTS =====================
-alertcondition(buySig and barstate.isconfirmed, "BUY Signal", "Sweep + OB BUY | {{ticker}} | {{interval}}")
-alertcondition(sellSig and barstate.isconfirmed, "SELL Signal", "Sweep + OB SELL | {{ticker}} | {{interval}}")
+alertcondition(buySig, title="BUY Signal", message="Sweep + OB BUY | {{ticker}} | {{interval}}")
+
+alertcondition(sellSig, title="SELL Signal", message="Sweep + OB SELL | {{ticker}} | {{interval}}")
