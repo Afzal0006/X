@@ -1,150 +1,108 @@
 //@version=5
-indicator("SMC & ICT Pro (BOS, CHoCH, OB, FVG + Signals)", overlay=true, max_boxes_count=200, max_lines_count=200, max_labels_count=200)
+indicator("SMC & ICT - Clean Buy/Sell Signals Only", overlay=true, max_labels_count=500)
 
 // ================= INPUTS =================
-swingLen    = input.int(5, "Swing Length (Structure)", minval=2)
-showStruct  = input.bool(true, "Show BOS / CHoCH")
-showFVG     = input.bool(true, "Show Fair Value Gaps (FVG)")
-showOB      = input.bool(true, "Show Order Blocks (OB)")
-showSignals = input.bool(true, "Show Trade Signals (Buy/Sell)")
-rrRatio     = input.float(2.0, "Risk : Reward Ratio", step=0.5)
+swingLen = input.int(5, "Swing Length", minval=2)
+rrRatio  = input.float(2.0, "Risk : Reward Ratio", step=0.5)
+showSLTP = input.bool(true, "Show SL & TP on Signal")
 
-// ================= VARIABLES =================
+// ================= INTERNAL VARIABLES =================
 var int trend = 0 // 1 = Bullish, -1 = Bearish
 var float lastHigh = na
-var int lastHighBar = na
 var float lastLow = na
-var int lastLowBar = na
 var bool highBroken = false
 var bool lowBroken = false
 
-var box[] bullFVGs = array.new_box()
-var box[] bearFVGs = array.new_box()
-var box[] bullOBs  = array.new_box()
-var box[] bearOBs  = array.new_box()
+var float[] bullZoneTop = array.new_float()
+var float[] bullZoneBot = array.new_float()
+var float[] bearZoneTop = array.new_float()
+var float[] bearZoneBot = array.new_float()
 
-// ================= 1. MARKET STRUCTURE (BOS & CHoCH) =================
+// ================= 1. MARKET STRUCTURE (INTERNAL) =================
 ph = ta.pivothigh(high, swingLen, swingLen)
 pl = ta.pivotlow(low, swingLen, swingLen)
 
 if not na(ph)
     lastHigh := ph
-    lastHighBar := bar_index - swingLen
     highBroken := false
 
 if not na(pl)
     lastLow := pl
-    lastLowBar := bar_index - swingLen
     lowBroken := false
 
-// Bullish Break
 if not na(lastHigh) and not highBroken and close > lastHigh
     highBroken := true
-    string lblText = trend == -1 ? "CHoCH" : "BOS"
     trend := 1
-    if showStruct
-        line.new(lastHighBar, lastHigh, bar_index, lastHigh, color=color.green, style=line.style_dashed)
-        label.new(bar_index, lastHigh, lblText, style=label.style_label_down, color=color.new(color.green, 20), textcolor=color.white, size=size.tiny)
 
-// Bearish Break
 if not na(lastLow) and not lowBroken and close < lastLow
     lowBroken := true
-    string lblText = trend == 1 ? "CHoCH" : "BOS"
     trend := -1
-    if showStruct
-        line.new(lastLowBar, lastLow, bar_index, lastLow, color=color.red, style=line.style_dashed)
-        label.new(bar_index, lastLow, lblText, style=label.style_label_up, color=color.new(color.red, 20), textcolor=color.white, size=size.tiny)
 
-// ================= 2. FAIR VALUE GAPS (FVG) =================
+// ================= 2. OB & FVG ZONES (INTERNAL) =================
 bullFVG = low > high[2] and close[1] > open[1]
 bearFVG = high < low[2] and close[1] < open[1]
 
-if bullFVG and showFVG
-    b = box.new(bar_index - 2, low, bar_index + 15, high[2], border_color=color.new(color.teal, 60), bgcolor=color.new(color.teal, 85), text="FVG", text_color=color.teal, text_size=size.tiny)
-    array.push(bullFVGs, b)
-    if array.size(bullFVGs) > 10
-        box.delete(array.shift(bullFVGs))
+// Store Bullish OB (priority) or FVG
+if bullFVG
+    float zTop = close[2] < open[2] ? high[2] : low
+    float zBot = close[2] < open[2] ? low[2]  : high[2]
+    array.push(bullZoneTop, zTop)
+    array.push(bullZoneBot, zBot)
+    if array.size(bullZoneTop) > 10
+        array.shift(bullZoneTop)
+        array.shift(bullZoneBot)
 
-if bearFVG and showFVG
-    b = box.new(bar_index - 2, low[2], bar_index + 15, high, border_color=color.new(color.orange, 60), bgcolor=color.new(color.orange, 85), text="FVG", text_color=color.orange, text_size=size.tiny)
-    array.push(bearFVGs, b)
-    if array.size(bearFVGs) > 10
-        box.delete(array.shift(bearFVGs))
+// Store Bearish OB (priority) or FVG
+if bearFVG
+    float zTop = close[2] > open[2] ? high[2] : low[2]
+    float zBot = close[2] > open[2] ? low[2]  : high
+    array.push(bearZoneTop, zTop)
+    array.push(bearZoneBot, zBot)
+    if array.size(bearZoneTop) > 10
+        array.shift(bearZoneTop)
+        array.shift(bearZoneBot)
 
-// ================= 3. ORDER BLOCKS (OB) =================
-// Bullish OB: Last red candle before strong bullish FVG displacement
-if bullFVG and close[2] < open[2] and showOB
-    ob = box.new(bar_index - 2, high[2], bar_index + 20, low[2], border_color=color.green, bgcolor=color.new(color.green, 80), text="Bull OB", text_color=color.green, text_size=size.tiny)
-    array.push(bullOBs, ob)
-    if array.size(bullOBs) > 8
-        box.delete(array.shift(bullOBs))
-
-// Bearish OB: Last green candle before strong bearish FVG displacement
-if bearFVG and close[2] > open[2] and showOB
-    ob = box.new(bar_index - 2, high[2], bar_index + 20, low[2], border_color=color.red, bgcolor=color.new(color.red, 80), text="Bear OB", text_color=color.red, text_size=size.tiny)
-    array.push(bearOBs, ob)
-    if array.size(bearOBs) > 8
-        box.delete(array.shift(bearOBs))
-
-// ================= 4. TRADE SIGNALS (CONFLUENCE) =================
+// ================= 3. BUY / SELL SIGNALS =================
 bool buySignal = false
 bool sellSignal = false
 float slPrice = na
 float tpPrice = na
 
-// Check Bullish Tap (Trend Bullish + Price taps Bull OB or Bull FVG + Green Confirmation Candle)
-if trend == 1 and close > open
-    if array.size(bullOBs) > 0
-        for i = array.size(bullOBs) - 1 to 0
-            b = array.get(bullOBs, i)
-            if low <= box.get_top(b) and close >= box.get_bottom(b)
-                buySignal := true
-                slPrice := box.get_bottom(b)
-                tpPrice := close + (close - slPrice) * rrRatio
-                box.set_right(b, bar_index)
-                array.remove(bullOBs, i)
-                break
-    if not buySignal and array.size(bullFVGs) > 0
-        for i = array.size(bullFVGs) - 1 to 0
-            b = array.get(bullFVGs, i)
-            if low <= box.get_top(b) and close >= box.get_bottom(b)
-                buySignal := true
-                slPrice := box.get_bottom(b)
-                tpPrice := close + (close - slPrice) * rrRatio
-                box.set_right(b, bar_index)
-                array.remove(bullFVGs, i)
-                break
+// Bullish Entry
+if trend == 1 and close > open and array.size(bullZoneTop) > 0
+    for i = array.size(bullZoneTop) - 1 to 0
+        zTop = array.get(bullZoneTop, i)
+        zBot = array.get(bullZoneBot, i)
+        if low <= zTop and close >= zBot
+            buySignal := true
+            slPrice := zBot
+            tpPrice := close + (close - slPrice) * rrRatio
+            array.remove(bullZoneTop, i)
+            array.remove(bullZoneBot, i)
+            break
 
-// Check Bearish Tap (Trend Bearish + Price taps Bear OB or Bear FVG + Red Confirmation Candle)
-if trend == -1 and close < open
-    if array.size(bearOBs) > 0
-        for i = array.size(bearOBs) - 1 to 0
-            b = array.get(bearOBs, i)
-            if high >= box.get_bottom(b) and close <= box.get_top(b)
-                sellSignal := true
-                slPrice := box.get_top(b)
-                tpPrice := close - (slPrice - close) * rrRatio
-                box.set_right(b, bar_index)
-                array.remove(bearOBs, i)
-                break
-    if not sellSignal and array.size(bearFVGs) > 0
-        for i = array.size(bearFVGs) - 1 to 0
-            b = array.get(bearFVGs, i)
-            if high >= box.get_bottom(b) and close <= box.get_top(b)
-                sellSignal := true
-                slPrice := box.get_top(b)
-                tpPrice := close - (slPrice - close) * rrRatio
-                box.set_right(b, bar_index)
-                array.remove(bearFVGs, i)
-                break
+// Bearish Entry
+if trend == -1 and close < open and array.size(bearZoneTop) > 0
+    for i = array.size(bearZoneTop) - 1 to 0
+        zTop = array.get(bearZoneTop, i)
+        zBot = array.get(bearZoneBot, i)
+        if high >= zBot and close <= zTop
+            sellSignal := true
+            slPrice := zTop
+            tpPrice := close - (slPrice - close) * rrRatio
+            array.remove(bearZoneTop, i)
+            array.remove(bearZoneBot, i)
+            break
 
-// Plot Signals with SL & TP
-if showSignals and buySignal
-    label.new(bar_index, low, "BUY\nSL: " + str.tostring(slPrice, format.mintick) + "\nTP: " + str.tostring(tpPrice, format.mintick), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+// ================= PLOT SIGNALS ONLY =================
+if buySignal
+    string txt = showSLTP ? "BUY\nSL: " + str.tostring(slPrice, format.mintick) + "\nTP: " + str.tostring(tpPrice, format.mintick) : "BUY"
+    label.new(bar_index, low, txt, style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
 
-if showSignals and sellSignal
-    label.new(bar_index, high, "SELL\nSL: " + str.tostring(slPrice, format.mintick) + "\nTP: " + str.tostring(tpPrice, format.mintick), style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
+if sellSignal
+    string txt = showSLTP ? "SELL\nSL: " + str.tostring(slPrice, format.mintick) + "\nTP: " + str.tostring(tpPrice, format.mintick) : "SELL"
+    label.new(bar_index, high, txt, style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
 
 // ================= ALERTS =================
-alertcondition(buySignal, title="SMC Buy Signal", message="SMC/ICT Bullish Setup Triggered!")
-alertcondition(sellSignal, title="SMC Sell Signal", message="SMC/ICT Bearish Setup Triggered!")
+alertcondition(buySignal, title="SMC Buy Signal", message="BUY Signal Triggered")
+alertcondition(sellSignal, title="SMC Sell Signal", message="SELL Signal Triggered")
