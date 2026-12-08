@@ -1,88 +1,150 @@
 //@version=5
-indicator("Squeeze Breakout + HTF + Liquidity Sweep", overlay=true)
+indicator("SMC & ICT Pro (BOS, CHoCH, OB, FVG + Signals)", overlay=true, max_boxes_count=200, max_lines_count=200, max_labels_count=200)
 
-// Higher Timeframe Trend Inputs
-htf             = input.timeframe("60", "Higher Timeframe")
-htfEmaLen       = input.int(50, "HTF Trend EMA", minval=10)
+// ================= INPUTS =================
+swingLen    = input.int(5, "Swing Length (Structure)", minval=2)
+showStruct  = input.bool(true, "Show BOS / CHoCH")
+showFVG     = input.bool(true, "Show Fair Value Gaps (FVG)")
+showOB      = input.bool(true, "Show Order Blocks (OB)")
+showSignals = input.bool(true, "Show Trade Signals (Buy/Sell)")
+rrRatio     = input.float(2.0, "Risk : Reward Ratio", step=0.5)
 
-// Liquidity Sweep Inputs
-sweepSwingLen   = input.int(10, "Sweep Swing Lookback", minval=3)
-sweepValidBars  = input.int(12, "Sweep Valid Window (Bars)", minval=1)
+// ================= VARIABLES =================
+var int trend = 0 // 1 = Bullish, -1 = Bearish
+var float lastHigh = na
+var int lastHighBar = na
+var float lastLow = na
+var int lastLowBar = na
+var bool highBroken = false
+var bool lowBroken = false
 
-// Squeeze & Breakout Inputs
-bbLen           = input.int(20, "BB Length", minval=5)
-bbMult          = input.float(2.0, "BB Multiplier", step=0.1)
-kcLen           = input.int(20, "KC Length", minval=5)
-kcMult          = input.float(1.5, "KC Multiplier", step=0.1)
-squeezeLookback = input.int(8, "Recent Squeeze Lookback (Bars)", minval=1)
-breakoutLen     = input.int(15, "Range Breakout Lookback", minval=5)
+var box[] bullFVGs = array.new_box()
+var box[] bearFVGs = array.new_box()
+var box[] bullOBs  = array.new_box()
+var box[] bearOBs  = array.new_box()
 
-// Momentum & Risk Filters
-volMult         = input.float(1.2, "Volume Multiplier", step=0.1)
-maxCandleAtr    = input.float(2.2, "Max Candle Size (Anti-Chase ATR)", step=0.1)
-cooldownBars    = input.int(10, "Signal Cooldown (Bars)", minval=1)
+// ================= 1. MARKET STRUCTURE (BOS & CHoCH) =================
+ph = ta.pivothigh(high, swingLen, swingLen)
+pl = ta.pivotlow(low, swingLen, swingLen)
 
-// 1. Non-Repainting HTF Trend Filter (uses last closed HTF bar)
-htfBull = request.security(syminfo.tickerid, htf, close[1] > ta.ema(close, htfEmaLen)[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
-htfBear = request.security(syminfo.tickerid, htf, close[1] < ta.ema(close, htfEmaLen)[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+if not na(ph)
+    lastHigh := ph
+    lastHighBar := bar_index - swingLen
+    highBroken := false
 
-// 2. Liquidity Sweep Detection (Stop-Hunt + Reclaim)
-prevSwingLow  = ta.lowest(low[1], sweepSwingLen)
-prevSwingHigh = ta.highest(high[1], sweepSwingLen)
+if not na(pl)
+    lastLow := pl
+    lastLowBar := bar_index - swingLen
+    lowBroken := false
 
-bullSweep = low < prevSwingLow and close > prevSwingLow
-bearSweep = high > prevSwingHigh and close < prevSwingHigh
+// Bullish Break
+if not na(lastHigh) and not highBroken and close > lastHigh
+    highBroken := true
+    string lblText = trend == -1 ? "CHoCH" : "BOS"
+    trend := 1
+    if showStruct
+        line.new(lastHighBar, lastHigh, bar_index, lastHigh, color=color.green, style=line.style_dashed)
+        label.new(bar_index, lastHigh, lblText, style=label.style_label_down, color=color.new(color.green, 20), textcolor=color.white, size=size.tiny)
 
-barsSinceBullSweep = ta.barssince(bullSweep)
-barsSinceBearSweep = ta.barssince(bearSweep)
+// Bearish Break
+if not na(lastLow) and not lowBroken and close < lastLow
+    lowBroken := true
+    string lblText = trend == 1 ? "CHoCH" : "BOS"
+    trend := -1
+    if showStruct
+        line.new(lastLowBar, lastLow, bar_index, lastLow, color=color.red, style=line.style_dashed)
+        label.new(bar_index, lastLow, lblText, style=label.style_label_up, color=color.new(color.red, 20), textcolor=color.white, size=size.tiny)
 
-recentBullSweep = not na(barsSinceBullSweep) and barsSinceBullSweep <= sweepValidBars
-recentBearSweep = not na(barsSinceBearSweep) and barsSinceBearSweep <= sweepValidBars
+// ================= 2. FAIR VALUE GAPS (FVG) =================
+bullFVG = low > high[2] and close[1] > open[1]
+bearFVG = high < low[2] and close[1] < open[1]
 
-// 3. Volatility Squeeze (BB inside KC)
-[bbMid, bbUpper, bbLower] = ta.bb(close, bbLen, bbMult)
-kcMid   = ta.ema(close, kcLen)
-kcRange = ta.atr(kcLen) * kcMult
-kcUpper = kcMid + kcRange
-kcLower = kcMid - kcRange
+if bullFVG and showFVG
+    b = box.new(bar_index - 2, low, bar_index + 15, high[2], border_color=color.new(color.teal, 60), bgcolor=color.new(color.teal, 85), text="FVG", text_color=color.teal, text_size=size.tiny)
+    array.push(bullFVGs, b)
+    if array.size(bullFVGs) > 10
+        box.delete(array.shift(bullFVGs))
 
-inSqueeze    = bbUpper < kcUpper and bbLower > kcLower
-barsSinceSqz = ta.barssince(inSqueeze)
-wasInSqueeze = not na(barsSinceSqz) and barsSinceSqz <= squeezeLookback
+if bearFVG and showFVG
+    b = box.new(bar_index - 2, low[2], bar_index + 15, high, border_color=color.new(color.orange, 60), bgcolor=color.new(color.orange, 85), text="FVG", text_color=color.orange, text_size=size.tiny)
+    array.push(bearFVGs, b)
+    if array.size(bearFVGs) > 10
+        box.delete(array.shift(bearFVGs))
 
-// 4. Structure Breakout & Anti-Chase Filters
-rangeHigh       = ta.highest(high[1], breakoutLen)
-rangeLow        = ta.lowest(low[1], breakoutLen)
-rsi             = ta.rsi(close, 14)
-atr             = ta.atr(14)
-volConfirm      = volume > ta.sma(volume, 20) * volMult
-notOverextended = math.abs(close - open) <= atr * maxCandleAtr
+// ================= 3. ORDER BLOCKS (OB) =================
+// Bullish OB: Last red candle before strong bullish FVG displacement
+if bullFVG and close[2] < open[2] and showOB
+    ob = box.new(bar_index - 2, high[2], bar_index + 20, low[2], border_color=color.green, bgcolor=color.new(color.green, 80), text="Bull OB", text_color=color.green, text_size=size.tiny)
+    array.push(bullOBs, ob)
+    if array.size(bullOBs) > 8
+        box.delete(array.shift(bullOBs))
 
-// 5. Final Entry Logic (Non-Repainting)
-rawBuy  = barstate.isconfirmed and htfBull and recentBullSweep and wasInSqueeze and close > rangeHigh and rsi > 52 and rsi < 75 and volConfirm and notOverextended
-rawSell = barstate.isconfirmed and htfBear and recentBearSweep and wasInSqueeze and close < rangeLow and rsi < 48 and rsi > 25 and volConfirm and notOverextended
+// Bearish OB: Last green candle before strong bearish FVG displacement
+if bearFVG and close[2] > open[2] and showOB
+    ob = box.new(bar_index - 2, high[2], bar_index + 20, low[2], border_color=color.red, bgcolor=color.new(color.red, 80), text="Bear OB", text_color=color.red, text_size=size.tiny)
+    array.push(bearOBs, ob)
+    if array.size(bearOBs) > 8
+        box.delete(array.shift(bearOBs))
 
-// Cooldown & State Management
-var int lastSignal = 0
-var int lastBar    = na
+// ================= 4. TRADE SIGNALS (CONFLUENCE) =================
+bool buySignal = false
+bool sellSignal = false
+float slPrice = na
+float tpPrice = na
 
-cooldownPassed = na(lastBar) or (bar_index - lastBar >= cooldownBars)
+// Check Bullish Tap (Trend Bullish + Price taps Bull OB or Bull FVG + Green Confirmation Candle)
+if trend == 1 and close > open
+    if array.size(bullOBs) > 0
+        for i = array.size(bullOBs) - 1 to 0
+            b = array.get(bullOBs, i)
+            if low <= box.get_top(b) and close >= box.get_bottom(b)
+                buySignal := true
+                slPrice := box.get_bottom(b)
+                tpPrice := close + (close - slPrice) * rrRatio
+                box.set_right(b, bar_index)
+                array.remove(bullOBs, i)
+                break
+    if not buySignal and array.size(bullFVGs) > 0
+        for i = array.size(bullFVGs) - 1 to 0
+            b = array.get(bullFVGs, i)
+            if low <= box.get_top(b) and close >= box.get_bottom(b)
+                buySignal := true
+                slPrice := box.get_bottom(b)
+                tpPrice := close + (close - slPrice) * rrRatio
+                box.set_right(b, bar_index)
+                array.remove(bullFVGs, i)
+                break
 
-buySignal  = rawBuy and lastSignal != 1 and cooldownPassed
-sellSignal = rawSell and lastSignal != -1 and cooldownPassed
+// Check Bearish Tap (Trend Bearish + Price taps Bear OB or Bear FVG + Red Confirmation Candle)
+if trend == -1 and close < open
+    if array.size(bearOBs) > 0
+        for i = array.size(bearOBs) - 1 to 0
+            b = array.get(bearOBs, i)
+            if high >= box.get_bottom(b) and close <= box.get_top(b)
+                sellSignal := true
+                slPrice := box.get_top(b)
+                tpPrice := close - (slPrice - close) * rrRatio
+                box.set_right(b, bar_index)
+                array.remove(bearOBs, i)
+                break
+    if not sellSignal and array.size(bearFVGs) > 0
+        for i = array.size(bearFVGs) - 1 to 0
+            b = array.get(bearFVGs, i)
+            if high >= box.get_bottom(b) and close <= box.get_top(b)
+                sellSignal := true
+                slPrice := box.get_top(b)
+                tpPrice := close - (slPrice - close) * rrRatio
+                box.set_right(b, bar_index)
+                array.remove(bearFVGs, i)
+                break
 
-if buySignal
-    lastSignal := 1
-    lastBar    := bar_index
-else if sellSignal
-    lastSignal := -1
-    lastBar    := bar_index
+// Plot Signals with SL & TP
+if showSignals and buySignal
+    label.new(bar_index, low, "BUY\nSL: " + str.tostring(slPrice, format.mintick) + "\nTP: " + str.tostring(tpPrice, format.mintick), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
 
-// Plot Only BUY / SELL
-plotshape(buySignal, title="BUY", text="BUY", style=shape.labelup, location=location.belowbar, color=color.new(#00C853, 0), textcolor=color.white, size=size.small)
-plotshape(sellSignal, title="SELL", text="SELL", style=shape.labeldown, location=location.abovebar, color=color.new(#D50000, 0), textcolor=color.white, size=size.small)
+if showSignals and sellSignal
+    label.new(bar_index, high, "SELL\nSL: " + str.tostring(slPrice, format.mintick) + "\nTP: " + str.tostring(tpPrice, format.mintick), style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
 
-// Alerts
-alertcondition(buySignal, title="BUY Signal", message="HTF + Sweep Squeeze BUY: {{ticker}} at {{close}}")
-alertcondition(sellSignal, title="SELL Signal", message="HTF + Sweep Squeeze SELL: {{ticker}} at {{close}}")
-    
+// ================= ALERTS =================
+alertcondition(buySignal, title="SMC Buy Signal", message="SMC/ICT Bullish Setup Triggered!")
+alertcondition(sellSignal, title="SMC Sell Signal", message="SMC/ICT Bearish Setup Triggered!")
