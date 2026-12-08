@@ -2,31 +2,37 @@
 indicator("Big Move Signals", overlay=true, max_labels_count=500)
 
 // ── Inputs ──────────────────────────────────────────────
-minMovePct = input.float(1.0,  "Min Candle Move %",     minval=0.1, step=0.1)
-atrLen     = input.int(14,     "ATR Length",            minval=1)
-atrMult    = input.float(1.5,  "Min Body (x ATR)",      minval=0.5, step=0.1)
-breakLen   = input.int(20,     "Breakout Lookback",     minval=5)
-volLen     = input.int(20,     "Volume Average Length", minval=5)
+minMovePct = input.float(1.0,  "Min Candle Move %",      minval=0.1, step=0.1)
+atrLen     = input.int(14,     "ATR Length",             minval=1)
+atrMult    = input.float(1.5,  "Min Body (x ATR)",       minval=0.5, step=0.1)
+breakLen   = input.int(20,     "Breakout Lookback",      minval=5)
+volLen     = input.int(20,     "Volume Average Length",  minval=5)
 volMult    = input.float(1.5,  "Min Volume (x Average)", minval=1.0, step=0.1)
-trendLen   = input.int(200,    "Trend EMA Length",      minval=10)
-adxLen     = input.int(14,     "ADX Length",            minval=1)
-adxMin     = input.float(22.0, "Min ADX",               minval=5.0, step=0.5)
-closePos   = input.float(0.7,  "Close Strength (0-1)",  minval=0.5, maxval=0.95, step=0.05)
-cooldown   = input.int(10,     "Bars Between Signals",  minval=1)
+trendLen   = input.int(200,    "Trend EMA Length",       minval=10)
+adxLen     = input.int(14,     "ADX Length",             minval=1)
+adxMin     = input.float(22.0, "Min ADX",                minval=5.0, step=0.5)
+closePos   = input.float(0.7,  "Close Strength (0-1)",   minval=0.5, maxval=0.95, step=0.05)
+cooldown   = input.int(10,     "Bars Between Signals",   minval=1)
 
-// ── Calculations (all values from closed bars) ──────────
-atrPrev   = ta.atr(atrLen)[1]
+// ── Calculations (global scope, closed-bar values) ──────
+atrRaw    = ta.atr(atrLen)
+atrPrev   = atrRaw[1]
 body      = math.abs(close - open)
-movePct   = body / open * 100
+movePct   = open != 0 ? body / open * 100 : 0.0
 rng       = high - low
 closeFrac = rng > 0 ? (close - low) / rng : 0.5
 
-hiBreak   = ta.highest(high, breakLen)[1]
-loBreak   = ta.lowest(low, breakLen)[1]
+hiRaw     = ta.highest(high, breakLen)
+loRaw     = ta.lowest(low, breakLen)
+hiBreak   = hiRaw[1]
+loBreak   = loRaw[1]
 
-volOk     = volume > ta.sma(volume, volLen)[1] * volMult
+volAvgRaw = ta.sma(volume, volLen)
+volOk     = volume > volAvgRaw[1] * volMult
+
 trendEma  = ta.ema(close, trendLen)
-[_, _, adxVal] = ta.dmi(adxLen, adxLen)
+
+[diPlus, diMinus, adxVal] = ta.dmi(adxLen, adxLen)
 
 strongBody = movePct >= minMovePct and body >= atrPrev * atrMult
 trending   = adxVal >= adxMin
@@ -47,11 +53,9 @@ if buySignal or sellSignal
     lastSignalBar := bar_index
 
 // ── Visuals ─────────────────────────────────────────────
-plotshape(buySignal,  title="BUY",  style=shape.labelup,   location=location.belowbar,
-     color=color.new(color.green, 0), textcolor=color.white, text="BUY",  size=size.small)
-plotshape(sellSignal, title="SELL", style=shape.labeldown, location=location.abovebar,
-     color=color.new(color.red, 0),   textcolor=color.white, text="SELL", size=size.small)
+plotshape(buySignal, title="BUY", style=shape.labelup, location=location.belowbar, color=color.green, textcolor=color.white, text="BUY", size=size.small)
+plotshape(sellSignal, title="SELL", style=shape.labeldown, location=location.abovebar, color=color.red, textcolor=color.white, text="SELL", size=size.small)
 
 // ── Alerts ──────────────────────────────────────────────
-alertcondition(buySignal,  "BUY",  "BUY signal: strong bullish move confirmed")
-alertcondition(sellSignal, "SELL", "SELL signal: strong bearish move confirmed")
+alertcondition(buySignal, title="BUY", message="BUY signal: strong bullish move confirmed")
+alertcondition(sellSignal, title="SELL", message="SELL signal: strong bearish move confirmed")
