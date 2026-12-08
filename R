@@ -1,61 +1,32 @@
 //@version=5
-indicator("Big Move Signals", overlay=true, max_labels_count=500)
+strategy("Liquidity Sweep", overlay=true)
+len = input.int(10, "Swing length")
+rr  = input.float(2.0, "Risk:Reward")
 
-// ── Inputs ──────────────────────────────────────────────
-breakLen   = input.int(20,     "Breakout Lookback",        minval=5)
-atrLen     = input.int(14,     "ATR Length",               minval=1)
-minBodyAtr = input.float(0.8,  "Min Body (x ATR)",         minval=0.3, step=0.1)
-maxBodyAtr = input.float(2.2,  "Max Body (x ATR) Anti-Late", minval=1.0, step=0.1)
-maxExtAtr  = input.float(3.0,  "Max Distance from EMA (x ATR)", minval=1.0, step=0.5)
-sqzRatio   = input.float(0.85, "Squeeze Ratio",            minval=0.3, maxval=1.0, step=0.05)
-volLen     = input.int(20,     "Volume Average Length",    minval=5)
-volMult    = input.float(1.3,  "Min Volume (x Average)",   minval=1.0, step=0.1)
-fastLen    = input.int(50,     "Fast EMA",                 minval=5)
-slowLen    = input.int(200,    "Slow EMA",                 minval=10)
-closePos   = input.float(0.7,  "Close Strength (0-1)",     minval=0.5, maxval=0.95, step=0.05)
-cooldown   = input.int(15,     "Bars Between Signals",     minval=1)
+ph = ta.pivothigh(high, len, len)
+pl = ta.pivotlow(low, len, len)
 
-// ── Calculations ────────────────────────────────────────
-atrNow    = ta.atr(atrLen)
-atrPrev   = atrNow[1]
-atrShort  = ta.atr(10)
-atrLong   = ta.atr(50)
-squeeze   = atrShort[1] < atrLong[1] * sqzRatio
+var float lastHigh = na
+var float lastLow  = na
+if not na(ph)
+    lastHigh := ph
+if not na(pl)
+    lastLow := pl
 
-body      = math.abs(close - open)
-rng       = high - low
-closeFrac = rng > 0 ? (close - low) / rng : 0.5
+bullSweep = not na(lastLow)  and low  < lastLow  and close > lastLow
+bearSweep = not na(lastHigh) and high > lastHigh and close < lastHigh
 
-hiBreak   = ta.highest(high, breakLen)[1]
-loBreak   = ta.lowest(low, breakLen)[1]
+if bullSweep
+    risk = close - low
+    strategy.entry("Long", strategy.long)
+    strategy.exit("XL", "Long", stop=low, limit=close + risk * rr)
+    lastLow := na
 
-volOk     = volume > ta.sma(volume, volLen)[1] * volMult
+if bearSweep
+    risk = high - close
+    strategy.entry("Short", strategy.short)
+    strategy.exit("XS", "Short", stop=high, limit=close - risk * rr)
+    lastHigh := na
 
-emaFast   = ta.ema(close, fastLen)
-emaSlow   = ta.ema(close, slowLen)
-
-bodyOk    = body >= atrPrev * minBodyAtr and body <= atrPrev * maxBodyAtr
-notLate   = math.abs(close - emaFast) <= atrPrev * maxExtAtr
-
-// ── Signal logic ────────────────────────────────────────
-var int lastSignalBar = na
-canSignal = na(lastSignalBar) or (bar_index - lastSignalBar > cooldown)
-
-buyRaw  = close > open and close > hiBreak and close > emaFast and emaFast > emaSlow and closeFrac >= closePos
-sellRaw = close < open and close < loBreak and close < emaFast and emaFast < emaSlow and closeFrac <= (1 - closePos)
-
-common = barstate.isconfirmed and squeeze and bodyOk and notLate and volOk and canSignal
-
-buySignal  = common and buyRaw
-sellSignal = common and sellRaw
-
-if buySignal or sellSignal
-    lastSignalBar := bar_index
-
-// ── Visuals ─────────────────────────────────────────────
-plotshape(buySignal, title="BUY", style=shape.labelup, location=location.belowbar, color=color.green, textcolor=color.white, text="BUY", size=size.small)
-plotshape(sellSignal, title="SELL", style=shape.labeldown, location=location.abovebar, color=color.red, textcolor=color.white, text="SELL", size=size.small)
-
-// ── Alerts ──────────────────────────────────────────────
-alertcondition(buySignal, title="BUY", message="BUY signal: breakout after compression")
-alertcondition(sellSignal, title="SELL", message="SELL signal: breakdown after compression")
+plotshape(bullSweep, "Bull Sweep", shape.triangleup, location.belowbar, color.green, size=size.small)
+plotshape(bearSweep, "Bear Sweep", shape.triangledown, location.abovebar, color.red, size=size.small)
