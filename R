@@ -1,40 +1,68 @@
 //@version=5
-indicator("Big Move Momentum Signals", overlay=true)
+indicator("Squeeze Breakout + HTF + Liquidity Sweep", overlay=true)
 
-// Inputs
-minMovePct   = input.float(1.2, "Minimum Momentum Move (%)", minval=0.5, step=0.1)
-rocLen       = input.int(3, "Momentum Lookback Bars", minval=1)
-emaFastLen   = input.int(21, "Fast EMA", minval=1)
-emaSlowLen   = input.int(50, "Slow EMA", minval=1)
-emaTrendLen  = input.int(200, "Trend EMA", minval=1)
-adxLen       = input.int(14, "ADX Length", minval=1)
-adxThreshold = input.float(25.0, "ADX Trend Threshold", minval=10.0, step=1.0)
-volLen       = input.int(20, "Volume SMA Length", minval=1)
-volMult      = input.float(1.3, "Volume Spike Multiplier", minval=1.0, step=0.1)
-cooldownBars = input.int(12, "Signal Cooldown (Bars)", minval=1)
+// Higher Timeframe Trend Inputs
+htf             = input.timeframe("60", "Higher Timeframe")
+htfEmaLen       = input.int(50, "HTF Trend EMA", minval=10)
 
-// Core Calculations
-emaFast  = ta.ema(close, emaFastLen)
-emaSlow  = ta.ema(close, emaSlowLen)
-emaTrend = ta.ema(close, emaTrendLen)
-[diPlus, diMinus, adx] = ta.dmi(adxLen, adxLen)
-roc      = ta.roc(close, rocLen)
-volSma   = ta.sma(volume, volLen)
-atr      = ta.atr(14)
+// Liquidity Sweep Inputs
+sweepSwingLen   = input.int(10, "Sweep Swing Lookback", minval=3)
+sweepValidBars  = input.int(12, "Sweep Valid Window (Bars)", minval=1)
 
-// Market Filters
-isTrending = adx >= adxThreshold
-highVolume = volume > volSma * volMult
-strongBody = math.abs(close - open) >= atr * 0.6
+// Squeeze & Breakout Inputs
+bbLen           = input.int(20, "BB Length", minval=5)
+bbMult          = input.float(2.0, "BB Multiplier", step=0.1)
+kcLen           = input.int(20, "KC Length", minval=5)
+kcMult          = input.float(1.5, "KC Multiplier", step=0.1)
+squeezeLookback = input.int(8, "Recent Squeeze Lookback (Bars)", minval=1)
+breakoutLen     = input.int(15, "Range Breakout Lookback", minval=5)
 
-// Directional Conditions
-bullTrend = close > emaTrend and emaFast > emaSlow and diPlus > diMinus
-bearTrend = close < emaTrend and emaFast < emaSlow and diMinus > diPlus
+// Momentum & Risk Filters
+volMult         = input.float(1.2, "Volume Multiplier", step=0.1)
+maxCandleAtr    = input.float(2.2, "Max Candle Size (Anti-Chase ATR)", step=0.1)
+cooldownBars    = input.int(10, "Signal Cooldown (Bars)", minval=1)
 
-rawBuy  = barstate.isconfirmed and bullTrend and isTrending and highVolume and strongBody and close > open and roc >= minMovePct
-rawSell = barstate.isconfirmed and bearTrend and isTrending and highVolume and strongBody and close < open and roc <= -minMovePct
+// 1. Non-Repainting HTF Trend Filter (uses last closed HTF bar)
+htfBull = request.security(syminfo.tickerid, htf, close[1] > ta.ema(close, htfEmaLen)[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+htfBear = request.security(syminfo.tickerid, htf, close[1] < ta.ema(close, htfEmaLen)[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
 
-// State & Cooldown Management (Non-Repainting)
+// 2. Liquidity Sweep Detection (Stop-Hunt + Reclaim)
+prevSwingLow  = ta.lowest(low[1], sweepSwingLen)
+prevSwingHigh = ta.highest(high[1], sweepSwingLen)
+
+bullSweep = low < prevSwingLow and close > prevSwingLow
+bearSweep = high > prevSwingHigh and close < prevSwingHigh
+
+barsSinceBullSweep = ta.barssince(bullSweep)
+barsSinceBearSweep = ta.barssince(bearSweep)
+
+recentBullSweep = not na(barsSinceBullSweep) and barsSinceBullSweep <= sweepValidBars
+recentBearSweep = not na(barsSinceBearSweep) and barsSinceBearSweep <= sweepValidBars
+
+// 3. Volatility Squeeze (BB inside KC)
+[bbMid, bbUpper, bbLower] = ta.bb(close, bbLen, bbMult)
+kcMid   = ta.ema(close, kcLen)
+kcRange = ta.atr(kcLen) * kcMult
+kcUpper = kcMid + kcRange
+kcLower = kcMid - kcRange
+
+inSqueeze    = bbUpper < kcUpper and bbLower > kcLower
+barsSinceSqz = ta.barssince(inSqueeze)
+wasInSqueeze = not na(barsSinceSqz) and barsSinceSqz <= squeezeLookback
+
+// 4. Structure Breakout & Anti-Chase Filters
+rangeHigh       = ta.highest(high[1], breakoutLen)
+rangeLow        = ta.lowest(low[1], breakoutLen)
+rsi             = ta.rsi(close, 14)
+atr             = ta.atr(14)
+volConfirm      = volume > ta.sma(volume, 20) * volMult
+notOverextended = math.abs(close - open) <= atr * maxCandleAtr
+
+// 5. Final Entry Logic (Non-Repainting)
+rawBuy  = barstate.isconfirmed and htfBull and recentBullSweep and wasInSqueeze and close > rangeHigh and rsi > 52 and rsi < 75 and volConfirm and notOverextended
+rawSell = barstate.isconfirmed and htfBear and recentBearSweep and wasInSqueeze and close < rangeLow and rsi < 48 and rsi > 25 and volConfirm and notOverextended
+
+// Cooldown & State Management
 var int lastSignal = 0
 var int lastBar    = na
 
@@ -50,11 +78,11 @@ else if sellSignal
     lastSignal := -1
     lastBar    := bar_index
 
-// Plot Signals Only
+// Plot Only BUY / SELL
 plotshape(buySignal, title="BUY", text="BUY", style=shape.labelup, location=location.belowbar, color=color.new(#00C853, 0), textcolor=color.white, size=size.small)
 plotshape(sellSignal, title="SELL", text="SELL", style=shape.labeldown, location=location.abovebar, color=color.new(#D50000, 0), textcolor=color.white, size=size.small)
 
 // Alerts
-alertcondition(buySignal, title="BUY Signal", message="Big Bullish Move Confirmed: BUY {{ticker}} at {{close}}")
-alertcondition(sellSignal, title="SELL Signal", message="Big Bearish Move Confirmed: SELL {{ticker}} at {{close}}")
+alertcondition(buySignal, title="BUY Signal", message="HTF + Sweep Squeeze BUY: {{ticker}} at {{close}}")
+alertcondition(sellSignal, title="SELL Signal", message="HTF + Sweep Squeeze SELL: {{ticker}} at {{close}}")
     
