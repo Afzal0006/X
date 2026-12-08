@@ -1,199 +1,57 @@
 //@version=5
-indicator("Best Sweep + OB | Buy Signal", overlay=true, max_boxes_count=100, max_lines_count=100, max_labels_count=100)
+indicator("Big Move Signals", overlay=true, max_labels_count=500)
 
-// ===================== INPUTS =====================
-swingLen   = input.int(5, "Swing length", minval=2)
-atrLen     = input.int(14, "ATR length", minval=1)
-sweepAtr   = input.float(0.10, "Min sweep depth (xATR)", step=0.05)
-sweepWick  = input.float(0.40, "Min rejection wick (0-1)", step=0.05, minval=0, maxval=1)
-useVol     = input.bool(false, "Sweep needs volume > avg")
-dispAtr    = input.float(1.2, "OB displacement body (xATR)", step=0.1)
-maxZoneAtr = input.float(3.0, "Max OB size (xATR)", step=0.1)
-retestWin  = input.int(40, "OB retest window (bars)", minval=1)
-confWin    = input.int(15, "Sweep->OB confluence window (bars)", minval=1)
-needSweep  = input.bool(true, "Signal only if Sweep + OB confluence")
-slBuf      = input.float(0.1, "SL buffer (xATR)", step=0.05)
-rrTarget   = input.float(2.0, "Target RR", step=0.5)
-showSell   = input.bool(false, "Also show SELL signals")
+// ── Inputs ──────────────────────────────────────────────
+minMovePct = input.float(1.0,  "Min Candle Move %",     minval=0.1, step=0.1)
+atrLen     = input.int(14,     "ATR Length",            minval=1)
+atrMult    = input.float(1.5,  "Min Body (x ATR)",      minval=0.5, step=0.1)
+breakLen   = input.int(20,     "Breakout Lookback",     minval=5)
+volLen     = input.int(20,     "Volume Average Length", minval=5)
+volMult    = input.float(1.5,  "Min Volume (x Average)", minval=1.0, step=0.1)
+trendLen   = input.int(200,    "Trend EMA Length",      minval=10)
+adxLen     = input.int(14,     "ADX Length",            minval=1)
+adxMin     = input.float(22.0, "Min ADX",               minval=5.0, step=0.5)
+closePos   = input.float(0.7,  "Close Strength (0-1)",  minval=0.5, maxval=0.95, step=0.05)
+cooldown   = input.int(10,     "Bars Between Signals",  minval=1)
 
-// ===================== BASE =====================
-atrV   = ta.atr(atrLen)
-volAvg = ta.sma(volume, 20)
-volOk  = not useVol or volume > volAvg
-rng    = high - low
+// ── Calculations (all values from closed bars) ──────────
+atrPrev   = ta.atr(atrLen)[1]
+body      = math.abs(close - open)
+movePct   = body / open * 100
+rng       = high - low
+closeFrac = rng > 0 ? (close - low) / rng : 0.5
 
-ph = ta.pivothigh(high, swingLen, swingLen)
-pl = ta.pivotlow(low, swingLen, swingLen)
+hiBreak   = ta.highest(high, breakLen)[1]
+loBreak   = ta.lowest(low, breakLen)[1]
 
-var float lastPH = na
-var float lastPL = na
-var int   phBar  = na
-var int   plBar  = na
-var bool  phLive = false
-var bool  plLive = false
+volOk     = volume > ta.sma(volume, volLen)[1] * volMult
+trendEma  = ta.ema(close, trendLen)
+[_, _, adxVal] = ta.dmi(adxLen, adxLen)
 
-if not na(ph)
-    lastPH := ph
-    phBar  := bar_index - swingLen
-    phLive := true
-if not na(pl)
-    lastPL := pl
-    plBar  := bar_index - swingLen
-    plLive := true
+strongBody = movePct >= minMovePct and body >= atrPrev * atrMult
+trending   = adxVal >= adxMin
 
-// ===================== CANDLE TRACKERS (no loops) =====================
-var float dnTop = na   // last bearish candle
-var float dnBot = na
-var float dnAtr = na
-var int   dnBar = na
-var float upTop = na   // last bullish candle
-var float upBot = na
-var float upAtr = na
-var int   upBar = na
-var float upBodyMax = 0.0  // max bullish body since last bearish candle
-var float dnBodyMax = 0.0  // max bearish body since last bullish candle
+// ── Signal logic ────────────────────────────────────────
+var int lastSignalBar = na
+canSignal = na(lastSignalBar) or (bar_index - lastSignalBar > cooldown)
 
-// ===================== LIQUIDITY SWEEP =====================
-bearSweep = phLive and high > lastPH and close < lastPH and rng > 0 and (high - lastPH) >= sweepAtr * atrV and (high - math.max(open, close)) >= sweepWick * rng and volOk
-bullSweep = plLive and low < lastPL and close > lastPL and rng > 0 and (lastPL - low) >= sweepAtr * atrV and (math.min(open, close) - low) >= sweepWick * rng and volOk
-bosUp = phLive and close > lastPH
-bosDn = plLive and close < lastPL
+buyRaw  = close > open and close > hiBreak and close > trendEma and closeFrac >= closePos
+sellRaw = close < open and close < loBreak and close < trendEma and closeFrac <= (1 - closePos)
 
-var int lastBullSweep = na
-var int lastBearSweep = na
-if bullSweep
-    lastBullSweep := bar_index
-if bearSweep
-    lastBearSweep := bar_index
+common = barstate.isconfirmed and strongBody and volOk and trending and canSignal
 
-plotshape(bullSweep, "Bull Sweep", shape.triangleup, location.belowbar, color.purple, size=size.tiny, text="Sweep")
-plotshape(bearSweep, "Bear Sweep", shape.triangledown, location.abovebar, color.purple, size=size.tiny, text="Sweep")
+buySignal  = common and buyRaw
+sellSignal = common and sellRaw
 
-// ===================== BULL ORDER BLOCK =====================
-var box   bBox  = na
-var float bTop  = na
-var float bBot  = na
-var int   bForm = na
-var bool  bLive = false
+if buySignal or sellSignal
+    lastSignalBar := bar_index
 
-bullBody = math.max(upBodyMax, close - open)
-if bosUp and not na(dnBar) and dnBar > phBar
-    if dnTop - dnBot > 0 and dnTop - dnBot <= maxZoneAtr * dnAtr and bullBody >= dispAtr * dnAtr
-        if not na(bBox)
-            box.delete(bBox)
-        bTop  := dnTop
-        bBot  := dnBot
-        bForm := bar_index
-        bLive := true
-        bBox  := box.new(dnBar, dnTop, bar_index + 1, dnBot, border_color=color.green, bgcolor=color.new(color.green, 80), extend=extend.right)
+// ── Visuals ─────────────────────────────────────────────
+plotshape(buySignal,  title="BUY",  style=shape.labelup,   location=location.belowbar,
+     color=color.new(color.green, 0), textcolor=color.white, text="BUY",  size=size.small)
+plotshape(sellSignal, title="SELL", style=shape.labeldown, location=location.abovebar,
+     color=color.new(color.red, 0),   textcolor=color.white, text="SELL", size=size.small)
 
-bRetest = false
-if bLive and bar_index > bForm
-    if close < bBot or bar_index - bForm > retestWin
-        bLive := false
-        box.set_extend(bBox, extend.none)
-        box.set_right(bBox, bar_index)
-        box.set_bgcolor(bBox, color.new(color.gray, 85))
-        box.set_border_color(bBox, color.gray)
-    else if low <= bTop
-        bRetest := true
-        bLive := false
-        box.set_extend(bBox, extend.none)
-        box.set_right(bBox, bar_index)
-
-bStar  = bRetest and (low < bBot or (not na(lastBullSweep) and bar_index - lastBullSweep <= confWin))
-buySig = bRetest and (not needSweep or bStar)
-
-// ===================== BEAR ORDER BLOCK =====================
-var box   sBox  = na
-var float sTop  = na
-var float sBot  = na
-var int   sForm = na
-var bool  sLive = false
-
-bearBody = math.max(dnBodyMax, open - close)
-if bosDn and not na(upBar) and upBar > plBar
-    if upTop - upBot > 0 and upTop - upBot <= maxZoneAtr * upAtr and bearBody >= dispAtr * upAtr
-        if not na(sBox)
-            box.delete(sBox)
-        sTop  := upTop
-        sBot  := upBot
-        sForm := bar_index
-        sLive := true
-        sBox  := box.new(upBar, upTop, bar_index + 1, upBot, border_color=color.red, bgcolor=color.new(color.red, 80), extend=extend.right)
-
-sRetest = false
-if sLive and bar_index > sForm
-    if close > sTop or bar_index - sForm > retestWin
-        sLive := false
-        box.set_extend(sBox, extend.none)
-        box.set_right(sBox, bar_index)
-        box.set_bgcolor(sBox, color.new(color.gray, 85))
-        box.set_border_color(sBox, color.gray)
-    else if high >= sBot
-        sRetest := true
-        sLive := false
-        box.set_extend(sBox, extend.none)
-        box.set_right(sBox, bar_index)
-
-sStar   = sRetest and (high > sTop or (not na(lastBearSweep) and bar_index - lastBearSweep <= confWin))
-sellSig = showSell and sRetest and (not needSweep or sStar)
-
-// ===================== SIGNAL DRAW (last 1 setup) =====================
-var line  eL  = na
-var line  slL = na
-var line  tpL = na
-var label sigLbl = na
-
-if buySig
-    slBuy = math.min(bBot, low) - slBuf * atrV
-    tpBuy = close + rrTarget * (close - slBuy)
-    if not na(sigLbl)
-        label.delete(sigLbl)
-        line.delete(eL)
-        line.delete(slL)
-        line.delete(tpL)
-    box.set_border_color(bBox, color.yellow)
-    eL  := line.new(bar_index, close, bar_index + 20, close, color=color.white)
-    slL := line.new(bar_index, slBuy, bar_index + 20, slBuy, color=color.red, style=line.style_dotted)
-    tpL := line.new(bar_index, tpBuy, bar_index + 20, tpBuy, color=color.green, style=line.style_dashed)
-    sigLbl := label.new(bar_index, low, "BUY" + (bStar ? " *" : "") + "\nSL " + str.tostring(slBuy, format.mintick) + "\nTP " + str.tostring(tpBuy, format.mintick), style=label.style_label_up, color=color.green, textcolor=color.white)
-
-if sellSig
-    slSell = math.max(sTop, high) + slBuf * atrV
-    tpSell = close - rrTarget * (slSell - close)
-    if not na(sigLbl)
-        label.delete(sigLbl)
-        line.delete(eL)
-        line.delete(slL)
-        line.delete(tpL)
-    box.set_border_color(sBox, color.yellow)
-    eL  := line.new(bar_index, close, bar_index + 20, close, color=color.white)
-    slL := line.new(bar_index, slSell, bar_index + 20, slSell, color=color.red, style=line.style_dotted)
-    tpL := line.new(bar_index, tpSell, bar_index + 20, tpSell, color=color.green, style=line.style_dashed)
-    sigLbl := label.new(bar_index, high, "SELL" + (sStar ? " *" : "") + "\nSL " + str.tostring(slSell, format.mintick) + "\nTP " + str.tostring(tpSell, format.mintick), style=label.style_label_down, color=color.red, textcolor=color.white)
-
-// ===================== UPDATE TRACKERS + LEVEL RESET =====================
-if close < open
-    dnTop := high
-    dnBot := low
-    dnAtr := atrV
-    dnBar := bar_index
-    upBodyMax := 0.0
-    dnBodyMax := math.max(dnBodyMax, open - close)
-else if close > open
-    upTop := high
-    upBot := low
-    upAtr := atrV
-    upBar := bar_index
-    dnBodyMax := 0.0
-    upBodyMax := math.max(upBodyMax, close - open)
-
-if phLive and high > lastPH
-    phLive := false
-if plLive and low < lastPL
-    plLive := false
-
-// ===================== ALERTS =====================
-alertcondition(buySig and barstate.isconfirmed, "BUY Signal", "Sweep + OB BUY | {{ticker}} | {{interval}}")
-alertcondition(sellSig and barstate.isconfirmed, "SELL Signal", "Sweep + OB SELL | {{ticker}} | {{interval}}")
+// ── Alerts ──────────────────────────────────────────────
+alertcondition(buySignal,  "BUY",  "BUY signal: strong bullish move confirmed")
+alertcondition(sellSignal, "SELL", "SELL signal: strong bearish move confirmed")
